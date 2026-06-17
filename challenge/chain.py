@@ -12,8 +12,7 @@ section, and this docstring):
   row order matters only for the two ranked questions (#9, #12) where
   ORDER BY is in the canonical shape.
 - A Tier 3 answer that raises UnsupportedCypherError (allowlist rejection)
-  counts as incorrect for that question but is REPORTED SEPARATELY in the
-  autograder summary so learners can distinguish "LLM emitted unsafe Cypher"
+  counts as incorrect for that question but is REPORTED SEPARATELY in the autograder summary so learners can distinguish "LLM emitted unsafe Cypher"
   from "LLM emitted safe-but-wrong Cypher".
 - Aggregation: report per-question correctness plus an overall accuracy
   (correct / 15). No partial credit on rows.
@@ -21,6 +20,8 @@ section, and this docstring):
 
 from __future__ import annotations
 
+import json
+import re
 from typing import Any
 
 from .allowlist import UnsupportedCypherError, validate_query_shape
@@ -44,14 +45,17 @@ def build_prompt(question: str) -> str:
     Course-helper stub. The exact prompt format is up to you, but at
     minimum:
       - Start with SCHEMA_PREAMBLE.
-      - Append each EXAMPLE_PAIRS entry as "Q: ...\\nCypher: ...".
-      - End with "Q: {question}\\nCypher:" so the LLM continues with Cypher.
+      - Append each EXAMPLE_PAIRS entry as "Q: ...\nCypher: ...".
+      - End with "Q: {question}\nCypher:" so the LLM continues with Cypher.
     """
-    # TODO: assemble the prompt string from SCHEMA_PREAMBLE + EXAMPLE_PAIRS + question.
-    raise NotImplementedError(
-        "build_prompt is not yet implemented — see the Integration Guide "
-        "Tier 3 prompt section."
-    )
+    prompt = SCHEMA_PREAMBLE
+    for pair in EXAMPLE_PAIRS:
+        prompt += f"\n\nQ: {pair['q']}"
+        prompt += f"\nCypher: {pair['cypher']}"
+        prompt += f"\nParams: {json.dumps(pair['params'])}"
+    prompt += f"\n\nQ: {question}"
+    prompt += "\nCypher:"
+    return prompt
 
 
 def run_chain(driver, llm_client, question: str) -> dict[str, Any]:
@@ -72,14 +76,49 @@ def run_chain(driver, llm_client, question: str) -> dict[str, Any]:
       2. Invoke the LLM (llm_client.invoke(prompt) — LangChain Runnable
          convention).
       3. Parse the LLM response to extract a Cypher string and a params
-         dict. (The few-shot format is "Cypher: ...\\nParams: {...}".)
+         dict. (The few-shot format is "Cypher: ...\nParams: {...}".)
       4. Call validate_query_shape(cypher). Catch UnsupportedCypherError
          and return a dict with rejected=True.
       5. If validation passed, run the Cypher via session.run(cypher,
          **params) and return the rows.
     """
-    # TODO: orchestrate prompt → LLM → parse → allowlist → execute.
-    raise NotImplementedError(
-        "run_chain is not yet implemented — see the Integration Guide "
-        "Tier 3 orchestration section."
-    )
+    prompt = build_prompt(question)
+    response = llm_client.invoke(prompt)
+    response_text = response.content if hasattr(response, "content") else str(response)
+    
+    cypher = None
+    params = {}
+    
+    cypher_match = re.search(r"Cypher:(.*?)(?=Params:|$)", response_text, re.DOTALL)
+    if cypher_match:
+        cypher = cypher_match.group(1).strip()
+    
+    params_match = re.search(r"Params:(.*)", response_text, re.DOTALL)
+    if params_match:
+        try:
+            params = json.loads(params_match.group(1).strip())
+        except json.JSONDecodeError:
+            params = {}
+    
+    rejected = False
+    rejection_reason = None
+    rows = []
+    
+    if cypher:
+        try:
+            validate_query_shape(cypher)
+            with driver.session() as session:
+                result = session.run(cypher, **params)
+                rows = [row.data() for row in result]
+        except UnsupportedCypherError as e:
+            rejected = True
+            rejection_reason = str(e)
+    
+    return {
+        "question": question,
+        "cypher": cypher,
+        "params": params,
+        "rows": rows,
+        "rejected": rejected,
+        "rejection_reason": rejection_reason,
+    }

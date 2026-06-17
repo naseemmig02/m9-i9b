@@ -14,7 +14,13 @@ See `data/eval_questions.jsonl` for the gold (question_text, shape, slots)
 triples used by the autograder.
 """
 
+import re
+import spacy
 from .shapes import ShapeId
+from .intent import CUISINES, INGREDIENTS, TECHNIQUES
+
+# Load spaCy model for NER
+nlp = spacy.load("en_core_web_sm")
 
 
 def extract_slots(question: str, shape: ShapeId) -> dict:
@@ -40,12 +46,80 @@ def extract_slots(question: str, shape: ShapeId) -> dict:
     'italian'; 'ginger' not 'Ginger'). Match against the schema vocabulary
     rather than echoing the surface form of the question.
     """
-    # TODO (slot extraction):
-    # 1. For the given shape, list the parameter names you need to fill.
-    # 2. For each parameter, use a vocabulary list or a regex over the
-    #    question text to extract the value in canonical form.
-    # 3. Return the dict.
-    raise NotImplementedError(
-        "extract_slots is not yet implemented — see the Integration Guide "
-        "Slot Extraction section."
-    )
+    slots = {}
+    q_lower = question.lower()
+    
+    # Helper functions to find canonical terms
+    def find_canonical_cuisine(q: str) -> str | None:
+        for cuisine in CUISINES:
+            if cuisine.lower() in q_lower:
+                return cuisine
+        return None
+    
+    def find_canonical_ingredient(text: str) -> str | None:
+        text_lower = text.lower()
+        # Check longer ingredients first to avoid partial matches
+        sorted_ingredients = sorted(INGREDIENTS, key=lambda x: len(x), reverse=True)
+        for ing in sorted_ingredients:
+            if ing.lower() in text_lower:
+                return ing
+        return None
+    
+    def find_canonical_technique(q: str) -> str | None:
+        for tech in TECHNIQUES:
+            if tech.lower() in q_lower:
+                return tech
+        return None
+    
+    def find_author(q: str) -> str | None:
+        doc = nlp(q)
+        for ent in doc.ents:
+            if ent.label_ == "PERSON":
+                return ent.text
+        return None
+    
+    # Handle each shape
+    if shape == ShapeId.Q1:
+        slots["ingredient"] = find_canonical_ingredient(question)
+    elif shape == ShapeId.Q2:
+        slots["author"] = find_author(question)
+    elif shape in (ShapeId.Q3, ShapeId.Q4):
+        slots["cuisine"] = find_canonical_cuisine(question)
+    elif shape in (ShapeId.Q5, ShapeId.Q6):
+        slots["cuisine"] = find_canonical_cuisine(question)
+        slots["ingredient"] = find_canonical_ingredient(question)
+    elif shape == ShapeId.Q7:
+        slots["technique"] = find_canonical_technique(question)
+    elif shape == ShapeId.Q8:
+        slots["author"] = find_author(question)
+        slots["ingredient"] = find_canonical_ingredient(question)
+    elif shape == ShapeId.Q9:
+        slots["cuisine"] = find_canonical_cuisine(question)
+    elif shape == ShapeId.Q10:
+        match = re.search(r"under (\d+)\s*minutes", question, re.IGNORECASE)
+        if match:
+            slots["max_minutes"] = int(match.group(1))
+    elif shape == ShapeId.Q11:
+        slots["cuisine"] = find_canonical_cuisine(question)
+    elif shape == ShapeId.Q12:
+        slots["cuisine"] = find_canonical_cuisine(question)
+    elif shape == ShapeId.Q13:
+        slots["ingredient"] = find_canonical_ingredient(question)
+    elif shape == ShapeId.Q14:
+        # Split on "but not" or "without"
+        split_on = None
+        if "but not" in q_lower:
+            split_on = "but not"
+        elif "without" in q_lower:
+            split_on = "without"
+        
+        if split_on:
+            parts = re.split(split_on, question, flags=re.IGNORECASE)
+            positive_part = parts[0]
+            negative_part = parts[1]
+            slots["ingredient"] = find_canonical_ingredient(positive_part)
+            slots["exclude_ingredient"] = find_canonical_ingredient(negative_part)
+    elif shape == ShapeId.Q15:
+        slots["technique"] = find_canonical_technique(question)
+    
+    return slots
